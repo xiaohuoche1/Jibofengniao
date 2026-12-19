@@ -1,0 +1,268 @@
+// FNSTweak.m — 蜂鸟众包 超速屏蔽
+// 目标 iOS 15.0–17.3.1；rootless / roothide 双引擎；不依赖 Substrate / ElleKit。
+//
+// ============ 为什么不能靠关传感器 ============
+// 蜂鸟的超速判定走 GPS，与 CoreMotion 完全无关。二进制实证链路：
+//   CLLocationManager 回调
+//     → HBTrafficSafetySpeedDetectionManager -locationDidUpdated:
+//       → CLLocation.speed / coordinate / speedAccuracy
+//         → HBTrafficSafetySpeedPointModel setSpeed:/setLatitude:/setLongitude:
+//           → HBTrafficSafetySpeedDetectionHelper -addOverSpeedPoint:
+//             → _filterByConditionsSpeedPoints:overSpeedPointModel:baseRecordTime:
+//               → _uploadOverSpeedInfoWithOverSpeedDetailModel:routesOneMinute:
+//                 → calculationAverageSpeedWithCollectios:  ← 真正的判据
+//                 → asyncXtopRequest（iOverSpeed.uploadOverSpeedInfo）
+//   CVUserSpace -calculateOverSpeedSignal: 里做阈值比较
+//
+// 所以关陀螺仪/加速度计对这个功能毫无作用。
+//
+// ============ 本插件的三层 ============
+//   A 定位层：CLLocation.speed / speedAccuracy 恒 0；
+//             并把两处"平均速度计算"类方法钉成 0.0
+//             （这是判定真正用的数字，只要它为 0 就永远不会超速）
+//   C 判定层：calculateOverSpeedSignal: 返回 nil；
+//             addOverSpeedPoint: 不累积；_filterByConditions... 返回空；
+//             shouldShowWarningForSpeed: 恒 NO；triggerOverSpeedWarning: 不处理
+//   B 上报层：拦截 iOverSpeed 相关请求，避免服务器留新记录（在 FNSNet.m）
+//
+// 为什么不 hook CLLocationManagerDelegate：
+//   delegate 是实现协议的任意类，没有固定类名，按类名 hook 无从下手；
+//   而按 selector 全局 hook 会命中所有实现了该 selector 的类，风险外溢。
+//   改为钉住"平均速度"这个数值出口，覆盖面更全且不外溢。
+//
+// 实现原则（与"季伯传感器"一致）：
+//   1) 不用转发 trampoline，需要原实现时用单独保存的 IMP。
+//   2) 安装前做完整类型编码校验，不符则跳过并计数，不猜偏移。
+//   3) 状态变化才重装；Darwin 通知即时 + 15 秒兜底轮询。
+
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <CoreLocation/CoreLocation.h>
+#import <objc/runtime.h>
+#include <string.h>
+#include <ctype.h>
+#include <syslog.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/types.h>
+#import "FNSShared.h"
+
+// B 层在 FNSNet.m 里单独安装
+void FNSNetInstall(void);
+uint32_t FNSNetBlockedCount(void);
+
+// ---------------------------------------------------------------- 配置缓存
+static uint32_t g_mask = 0;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void fns_refresh(void) {
+    FNSConfig c = FNSReadConfig();
+    uint32_t m = c.enabled ? c.mask : 0;
+    pthread_mutex_lock(&g_lock);
+    g_mask = m;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------------------------------------------------------------- 替换实现
+// A 层：速度恒 0
+static double fns_zero_d(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return 0.0;
+}
+
+// A 层：平均速度恒 0（类方法，参数是数组）
+static double fns_zero_avg(id self, SEL _cmd, id collections) {
+    (void)self; (void)_cmd; (void)collections;
+    return 0.0;
+}
+
+// C 层：超速信号 = nil
+static id fns_nil_signal(id self, SEL _cmd, id arg) {
+    (void)self; (void)_cmd; (void)arg;
+    return nil;
+}
+
+// C 层：不累积超速点
+static void fns_noop_id(id self, SEL _cmd, id arg) {
+    (void)self; (void)_cmd; (void)arg;
+}
+
+// C 层：条件筛选返回空数组
+static id fns_empty_filter(id self, SEL _cmd, id points, id model, double base) {
+    (void)self; (void)_cmd; (void)points; (void)model; (void)base;
+    return [NSArray array];
+}
+
+// C 层：恒定不弹提示
+static BOOL fns_no_show(id self, SEL _cmd, double speed) {
+    (void)self; (void)_cmd; (void)speed;
+    return NO;
+}
+
+// ---------------------------------------------------------------- 规则表
+typedef struct {
+    const char *cls;
+    const char *sel;
+    BOOL        clsMethod;
+    const char *types;      // 期望类型编码（严格匹配）
+    uint32_t    bit;
+    IMP         repl;
+    IMP        *origSlot;
+} Rule;
+
+static IMP g_o_speed, g_o_speedAcc, g_o_avgVehicle, g_o_avgUtils;
+static IMP g_o_signal, g_o_addPoint, g_o_filter, g_o_shouldShow, g_o_trigger;
+
+static Rule g_rules[] = {
+    // ---- A 层：速度/时间源头 ----
+    {"CLLocation", "speed", NO, "d16@0:8",
+     FNS_SPEED_ZERO, (IMP)fns_zero_d, &g_o_speed},
+    {"CLLocation", "speedAccuracy", NO, "d16@0:8",
+     FNS_SPEED_ZERO, (IMP)fns_zero_d, &g_o_speedAcc},
+    // 判定真正比较的是"平均速度"，把两处计算出口都钉成 0
+    {"HBVehicleSpeedDetectionManager", "calculationAverageSpeedWithCollectios:", YES,
+     "d24@0:8@16", FNS_DRIFT_LIMIT, (IMP)fns_zero_avg, &g_o_avgVehicle},
+    {"HBTrafficSafetyUtils", "calculationAverageSpeedWithCollectios:", YES,
+     "d24@0:8@16", FNS_DRIFT_LIMIT, (IMP)fns_zero_avg, &g_o_avgUtils},
+
+    // ---- C 层：判定与 UI ----
+    {"CVUserSpace", "calculateOverSpeedSignal:", NO, "@24@0:8@16",
+     FNS_KILL_SIGNAL, (IMP)fns_nil_signal, &g_o_signal},
+    {"HBTrafficSafetySpeedDetectionHelper", "addOverSpeedPoint:", NO, "v24@0:8@16",
+     FNS_KILL_SIGNAL, (IMP)fns_noop_id, &g_o_addPoint},
+    {"HBTrafficSafetySpeedDetectionHelper",
+     "_filterByConditionsSpeedPoints:overSpeedPointModel:baseRecordTime:", NO,
+     "@40@0:8@16@24d32", FNS_KILL_SIGNAL, (IMP)fns_empty_filter, &g_o_filter},
+    {"HBOverSpeedWarningManager", "shouldShowWarningForSpeed:", NO, "B24@0:8d16",
+     FNS_KILL_UI, (IMP)fns_no_show, &g_o_shouldShow},
+    {"HBOverSpeedWarningManager", "triggerOverSpeedWarning:", NO, "v24@0:8@16",
+     FNS_KILL_UI, (IMP)fns_noop_id, &g_o_trigger},
+};
+
+#define FNS_RULE_COUNT (sizeof(g_rules) / sizeof(g_rules[0]))
+
+static Method   g_methods[FNS_RULE_COUNT];
+static IMP      g_current[FNS_RULE_COUNT];
+static BOOL     g_installed[FNS_RULE_COUNT];
+static uint32_t g_ok, g_missing, g_mismatch;
+
+// ---------------------------------------------------------------- 类型校验
+static const char *fns_unqual(const char *t) {
+    while (*t && strchr("rnNoORV", *t)) ++t;
+    return t;
+}
+
+// 只比较类型字符，忽略数字/偏移/引号内类名等实现细节
+static BOOL fns_types_match(Method m, const char *want) {
+    const char *have = method_getTypeEncoding(m);
+    if (!have) return NO;
+    const char *h = fns_unqual(have);
+    const char *w = fns_unqual(want);
+    while (*h && *w) {
+        if (isdigit((unsigned char)*h)) { ++h; continue; }
+        if (isdigit((unsigned char)*w)) { ++w; continue; }
+        if (*h == '"') {
+            while (*h && *h != '"') ++h;
+            if (*h) ++h;
+            while (*w && *w != '"') ++w;
+            if (*w) ++w;
+            continue;
+        }
+        if (*h != *w) return NO;
+        ++h; ++w;
+    }
+    return (*h == 0 && *w == 0);
+}
+
+// ---------------------------------------------------------------- 安装与切换
+static void fns_install(void) {
+    for (size_t i = 0; i < FNS_RULE_COUNT; ++i) {
+        Rule *r = &g_rules[i];
+        if (g_installed[i]) continue;
+        Class cls = objc_getClass(r->cls);
+        if (!cls) { g_missing++; continue; }
+        SEL sel = sel_registerName(r->sel);
+        Method m = r->clsMethod ? class_getClassMethod(cls, sel)
+                                : class_getInstanceMethod(cls, sel);
+        if (!m) { g_missing++; continue; }
+        if (!fns_types_match(m, r->types)) { g_mismatch++; continue; }
+        g_methods[i] = m;
+        *(r->origSlot) = method_getImplementation(m);
+        g_current[i] = *(r->origSlot);
+        g_installed[i] = YES;
+        g_ok++;
+    }
+}
+
+static uint32_t fns_apply(uint32_t mask) {
+    uint32_t changed = 0;
+    pthread_mutex_lock(&g_lock);
+    for (size_t i = 0; i < FNS_RULE_COUNT; ++i) {
+        if (!g_installed[i]) continue;
+        Rule *r = &g_rules[i];
+        IMP want = (mask & r->bit) ? r->repl : *(r->origSlot);
+        if (g_current[i] == want) continue;
+        method_setImplementation(g_methods[i], want);   // 不信任返回值
+        g_current[i] = want;
+        changed++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return changed;
+}
+
+// ---------------------------------------------------------------- 状态上报
+static void fns_report(void) {
+    CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
+    NSDictionary *rep = @{ @"installed": @(g_ok),
+                           @"total": @(FNS_RULE_COUNT),
+                           @"missing": @(g_missing),
+                           @"mismatch": @(g_mismatch),
+                           @"mask": @(g_mask),
+                           @"netBlocked": @(FNSNetBlockedCount()),
+                           @"version": FNS_VERSION,
+                           @"pid": @(getpid()) };
+    CFPreferencesSetAppValue(CFSTR("Report"), (__bridge CFPropertyListRef)rep, d);
+    CFPreferencesAppSynchronize(d);
+    CFRelease(d);
+}
+
+// ---------------------------------------------------------------- 生命周期
+static void fns_on_change(void) {
+    fns_refresh();
+    uint32_t n = fns_apply(g_mask);
+    if (n) {
+        syslog(LOG_NOTICE, "[FengNiao Overspeed] mask=0x%x switched=%u", g_mask, n);
+        fns_report();
+    }
+}
+
+__attribute__((constructor))
+static void fns_ctor(void) {
+    @autoreleasepool {
+        fns_refresh();
+        fns_install();
+        fns_apply(g_mask);
+        FNSNetInstall();
+        fns_report();
+        syslog(LOG_NOTICE,
+               "[FengNiao Overspeed %s] hooks=%u/%zu missing=%u mismatch=%u mask=0x%x",
+               FNS_VERSION.UTF8String, g_ok, FNS_RULE_COUNT, g_missing, g_mismatch, g_mask);
+
+        static CFStringRef note;
+        static dispatch_once_t onceN;
+        dispatch_once(&onceN, ^{
+            note = CFStringCreateWithCString(NULL, FNS_CHANGED, kCFStringEncodingUTF8);
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                            NULL, (CFNotificationCallback)fns_on_change,
+                                            note, NULL,
+                                            CFNotificationSuspensionBehaviorDeliverImmediately);
+        });
+
+        dispatch_queue_t q = dispatch_queue_create("local.jibo.fengniao.os.poll", NULL);
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
+                                  15 * NSEC_PER_SEC, 3 * NSEC_PER_SEC);
+        dispatch_source_set_event_handler(timer, ^{ fns_on_change(); });
+        dispatch_resume(timer);
+    }
+}

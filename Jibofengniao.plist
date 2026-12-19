@@ -7,7 +7,11 @@
 		<!-- 只注入蜂鸟众包（饿了么骑手端）本身，不碰其他 App -->
 		<key>Bundles</key>
 		<array>
+			<!-- 目标 App -->
 			<string>me.ele.ios.LPDCrowdsourceAppStore</string>
+			<!-- 诊断自检：设置进程也加载本插件，用来证明"注入引擎→dylib→构造器→报告"
+			     这条链路本身是通的。设置里不碰 MtopApiRequest，定位类 hook 无害。 -->
+			<string>com.apple.Preferences</string>
 		</array>
 	</dict>
 </dict>

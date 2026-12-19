@@ -1,4 +1,4 @@
-# 蜂鸟超速屏蔽 · 0.1.3
+# 蜂鸟超速屏蔽 · 0.1.4
 
 屏蔽蜂鸟众包（`me.ele.ios.LPDCrowdsourceAppStore`，饿了么骑手端）的 GPS 超速判定与上报。
 目标 iOS 15.0–17.3.1 全系列机型，rootless / roothide 双引擎。
@@ -64,6 +64,13 @@ CVUserSpace -calculateOverSpeedSignal:  ← 阈值比较
 而 Linux clang11 旧 ABI 编出的 arm64e 切片会在加载期 `readClass` 自有类时 SIGBUS。
 **为什么设置页必须双切片**：Preferences 进程 `dlopen` 只接受 arm64e，arm64 单切片报
 `have 'arm64', need 'arm64e'`；A11 及更早机型又只有 arm64。原生 arm64e 需 macOS Xcode 工具链（CI 已固定）。
+
+## 0.1.4 改了什么（诊断版）
+
+- 报告改成三条通道并写：cfprefsd / `/var/mobile/Library/Preferences/local.jibo.fengniao.overspeed.report.plist` / 宿主沙盒 `Documents/fns-report.plist`。设置页先读 cfprefsd，读不到再读共享文件，所以「报告为空」不再等于「没注入」。
+- 报告内容加 `bundle` / `exec` / `appVer` / 每条规则状态（missingClass / missingSel / mismatch / ok）/ 同名关联类清单，直接区分「没注入」与「注入了但蜂鸟改了名字」。
+- 过滤规则临时加 `com.apple.Preferences` 做注入自检：设置页进程自己也会写 SelfReport，能看到这段就说明注入链路通。诊断完的正式版会去掉。
+- 诊断弹窗改为同时展示「本设置页进程」与「蜂鸟众包进程」两份报告。
 
 ## 0.1.3 改了什么
 

@@ -44,6 +44,7 @@
 #include <syslog.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <sys/types.h>
 #import "FNSShared.h"
 
@@ -150,6 +151,8 @@ static Rule g_rules[] = {
 static Method   g_methods[FNS_RULE_COUNT];
 static IMP      g_current[FNS_RULE_COUNT];
 static BOOL     g_installed[FNS_RULE_COUNT];
+// 每条规则最终的落点：ok / missing / mismatch，写进报告，版本改名时一眼看出是哪条
+static const char *g_rule_state[FNS_RULE_COUNT];
 static uint32_t g_ok, g_missing, g_mismatch;
 
 // ---------------------------------------------------------------- 类型校验
@@ -186,16 +189,17 @@ static void fns_install(void) {
         Rule *r = &g_rules[i];
         if (g_installed[i]) continue;
         Class cls = objc_getClass(r->cls);
-        if (!cls) { g_missing++; continue; }
+        if (!cls) { g_missing++; g_rule_state[i] = "missingClass"; continue; }
         SEL sel = sel_registerName(r->sel);
         Method m = r->clsMethod ? class_getClassMethod(cls, sel)
                                 : class_getInstanceMethod(cls, sel);
-        if (!m) { g_missing++; continue; }
-        if (!fns_types_match(m, r->types)) { g_mismatch++; continue; }
+        if (!m) { g_missing++; g_rule_state[i] = "missingSel"; continue; }
+        if (!fns_types_match(m, r->types)) { g_mismatch++; g_rule_state[i] = "mismatch"; continue; }
         g_methods[i] = m;
         *(r->origSlot) = method_getImplementation(m);
         g_current[i] = *(r->origSlot);
         g_installed[i] = YES;
+        g_rule_state[i] = "ok";
         g_ok++;
     }
 }
@@ -221,35 +225,99 @@ static void fns_apply_now(void) {
 }
 
 // ---------------------------------------------------------------- 状态上报
+// 三条路同时写，任一条通就能在设置页看到：
+//   1) CFPreferences（cfprefsd；设置页最常走这条）
+//   2) /var/mobile/Library/Preferences/*.report.plist（绕过 cfprefsd）
+//   3) 宿主 App 沙盒里的 Documents/fns-report.plist（一定写得进去，Filza 可查）
+// 报告里带 bundle / exec / appVer / 每条规则的状态 / 同名关联类，
+// 这样"没注入"和"注入了但方法改名"能一次分开。
+static NSString *fns_related_classes(void) {
+    static NSString *cache = nil;
+    if (cache) return cache;
+    NSMutableArray *hit = [NSMutableArray array];
+    int count = objc_getClassList(NULL, 0);
+    if (count > 0) {
+        Class *classes = (Class *)calloc((size_t)count, sizeof(Class));
+        if (classes) {
+            count = objc_getClassList(classes, count);
+            for (int i = 0; i < count && hit.count < 24; ++i) {
+                const char *n = class_getName(classes[i]);
+                if (!n) continue;
+                if (strstr(n, "OverSpeed") || strstr(n, "SpeedDetection") ||
+                    strstr(n, "TrafficSafety") || strstr(n, "CVUserSpace")) {
+                    [hit addObject:[NSString stringWithUTF8String:n]];
+                }
+            }
+            free(classes);
+        }
+    }
+    cache = hit.count ? [hit componentsJoinedByString:@","] : @"";
+    return cache;
+}
+
 static void fns_report(void) {
-    CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
-    uint32_t mask = FNSCurrentMask();
-    NSDictionary *rep = @{ @"installed": @(g_ok),
+    NSBundle *main = [NSBundle mainBundle];
+    NSString *bid = main.bundleIdentifier ?: @"?";
+    NSString *exec = main.infoDictionary[@"CFBundleExecutable"] ?: @"?";
+    NSString *appVer = main.infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
+    BOOL inPrefs = [bid isEqualToString:@"com.apple.Preferences"];
+
+    NSMutableArray *bad = [NSMutableArray array];
+    for (size_t i = 0; i < FNS_RULE_COUNT; ++i) {
+        if (g_rule_state[i] && strcmp(g_rule_state[i], "ok") != 0) {
+            [bad addObject:[NSString stringWithFormat:@"%s · %s",
+                            g_rules[i].sel, g_rule_state[i]]];
+        }
+    }
+    NSDictionary *rep = @{ @"version": FNS_VERSION,
+                           @"pid": @(getpid()),
+                           @"bundle": bid,
+                           @"exec": exec,
+                           @"appVer": appVer,
+                           @"installed": @(g_ok),
                            @"total": @(FNS_RULE_COUNT),
                            @"missing": @(g_missing),
                            @"mismatch": @(g_mismatch),
-                           @"mask": @(mask),
+                           @"mask": @(FNSCurrentMask()),
                            @"netBlocked": @(FNSNetBlockedCount()),
-                           @"version": FNS_VERSION,
-                           @"pid": @(getpid()) };
-    CFPreferencesSetAppValue(CFSTR("Report"), (__bridge CFPropertyListRef)rep, d);
+                           @"related": fns_related_classes(),
+                           @"bad": bad,
+                           @"ts": @((double)[[NSDate date] timeIntervalSince1970]) };
+    NSString *key = inPrefs ? @"SelfReport" : @"AppReport";
+
+    // 1) cfprefsd
+    CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)rep, d);
     CFPreferencesAppSynchronize(d);
     CFRelease(d);
+
+    // 2) 共享文件（连 cfprefsd 都不经过）
+    NSString *path = @"/var/mobile/Library/Preferences/local.jibo.fengniao.overspeed.report.plist";
+    NSMutableDictionary *all = [NSMutableDictionary dictionary];
+    NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
+    if ([old isKindOfClass:NSDictionary.class]) [all addEntriesFromDictionary:old];
+    all[key] = rep;
+    [all writeToFile:path atomically:YES];
+
+    // 3) 宿主沙盒 Documents（只有 App 进程写，Settings 自己不用）
+    if (!inPrefs) {
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                              NSUserDomainMask, YES) firstObject];
+        if (docs.length > 0) {
+            [rep writeToFile:[docs stringByAppendingPathComponent:@"fns-report.plist"]
+                  atomically:YES];
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 生命周期
-static uint32_t g_last_blocked = 0;
-
 // Darwin 通知即时刷新；15 秒轮询兜底（通知丢失、prefs 写延迟都能被追上）
+// 诊断版每轮都落一次报告：时间戳会动，就能看出这个进程还活着、只是没被调用
 static void fns_on_change(void) {
     fns_refresh();
     fns_apply_now();
-    // 拦截计数变化也要落盘，否则设置页里「已拦截上报」永远停在装机时的 0
-    uint32_t blocked = FNSNetBlockedCount();
-    if (blocked != g_last_blocked) {
-        g_last_blocked = blocked;
-        fns_report();
-    }
+    fns_report();
 }
 
 // 定时器必须是强引用：局部 dispatch_source_t 出了作用域就被释放，
@@ -263,7 +331,6 @@ static void fns_ctor(void) {
         fns_install();
         fns_apply_now();
         FNSNetInstall();
-        g_last_blocked = FNSNetBlockedCount();
         fns_report();
         syslog(LOG_NOTICE,
                "[FengNiao Overspeed %s] hooks=%u/%zu missing=%u mismatch=%u mask=0x%x",

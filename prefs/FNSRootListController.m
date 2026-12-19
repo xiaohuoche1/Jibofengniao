@@ -27,13 +27,51 @@ extern uint32_t FNSNetBlockedCount(void);
 - (id)propertyForKey:(NSString *)key;
 @end
 
-static NSDictionary *FNSReadReport(void) {
+static NSString *const kFNSReportFile =
+    @"/var/mobile/Library/Preferences/local.jibo.fengniao.overspeed.report.plist";
+
+// 先问 cfprefsd，再读共享文件；两条都拿不到才算"没有报告"
+static NSDictionary *FNSReadReportKey(NSString *key) {
     CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
     CFPreferencesAppSynchronize(d);
-    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("Report"), d);
+    CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key, d);
     CFRelease(d);
     id obj = CFBridgingRelease(v);
-    return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
+    if ([obj isKindOfClass:NSDictionary.class]) return obj;
+
+    NSDictionary *all = [NSDictionary dictionaryWithContentsOfFile:kFNSReportFile];
+    id f = [all isKindOfClass:NSDictionary.class] ? all[key] : nil;
+    return [f isKindOfClass:NSDictionary.class] ? f : nil;
+}
+
+static NSString *FNSDescribeReport(NSDictionary *r, BOOL selfReport) {
+    if (!r) return nil;
+    NSNumber *ts = r[@"ts"];
+    NSString *when = @"?";
+    if ([ts isKindOfClass:NSNumber.class]) {
+        NSDateFormatter *f = [[NSDateFormatter alloc] init];
+        f.dateFormat = @"MM-dd HH:mm:ss";
+        when = [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts.doubleValue]];
+    }
+    NSArray *bad = [r[@"bad"] isKindOfClass:NSArray.class] ? r[@"bad"] : @[];
+    NSString *badText = bad.count ? [bad componentsJoinedByString:@"\n  "] : @"无";
+    NSString *arch = selfReport ? @"（Settings 进程只可能有定位类 2 条）" : @"";
+    return [NSString stringWithFormat:
+        @"%@ %@（exec %@）\n"
+         "已挂 Hook：%@ / %@ %@\n"
+         "缺失：%@ · 类型不符：%@\n"
+         "当前掩码：0x%x · 已拦上报：%@ 次\n"
+         "PID：%@ · 报告时间：%@\n"
+         "未挂上的接口：\n  %@\n"
+         "同名关联类：\n  %@",
+        r[@"bundle"] ?: @"?", r[@"appVer"] ?: @"?",
+        r[@"exec"] ?: @"?",
+        r[@"installed"] ?: @"?", r[@"total"] ?: @"?", arch,
+        r[@"missing"] ?: @"?", r[@"mismatch"] ?: @"?",
+        [r[@"mask"] unsignedIntValue], r[@"netBlocked"] ?: @"0",
+        r[@"pid"] ?: @"?", when,
+        badText,
+        [r[@"related"] length] ? r[@"related"] : @"（无）"];
 }
 
 // ------------------------------------------------------------------ bundle
@@ -112,28 +150,44 @@ static void fns_fail(id self, SEL _cmd, NSString *why) {
 // ------------------------------------------------------------------ 动作
 static void fns_diagnose(id self, SEL _cmd) {
     (void)_cmd;
-    NSDictionary *r = FNSReadReport();
-    if (!r) {
-        fns_show(self, @"还没有收到进程报告",
-                 @"说明插件尚未在蜂鸟众包里加载。\n\n先完整冷启动一次 App，再回来点这个按钮。");
-        return;
-    }
+    NSDictionary *selfRep = FNSReadReportKey(@"SelfReport");
+    NSDictionary *appRep = FNSReadReportKey(@"AppReport");
     FNSConfig c = FNSReadConfig();
-    NSString *m = [NSString stringWithFormat:
-        @"版本：%@\nPID：%@\n已挂 Hook：%@ / %@\n缺失接口：%@\n类型不符跳过：%@\n当前掩码：0x%x\n已拦截上报：%@ 次\n\n总开关：%@\n保留航向：%@",
-        r[@"version"] ?: @"?", r[@"pid"] ?: @"?",
-        r[@"installed"] ?: @"?", r[@"total"] ?: @"?",
-        r[@"missing"] ?: @"?", r[@"mismatch"] ?: @"?",
-        [r[@"mask"] unsignedIntValue],
-        r[@"netBlocked"] ?: @"0",
-        c.enabled ? @"开" : @"关",
-        c.keepCourse ? @"是" : @"否"];
-    fns_show(self, @"最近一次加载报告", m);
+
+    NSMutableString *m = [NSMutableString string];
+    [m appendFormat:@"总开关：%@ · 保留航向：%@\n\n", c.enabled ? @"开" : @"关",
+                    c.keepCourse ? @"是" : @"否"];
+
+    if (selfRep) {
+        [m appendString:@"【注入自检 · 本设置页进程】\n"];
+        [m appendString:FNSDescribeReport(selfRep, YES)];
+        [m appendString:@"\n\n（能看到这段，说明注入引擎本身工作正常）\n\n"];
+    } else {
+        [m appendString:@"【注入自检 · 本设置页进程】\n未加载"
+                    @"（注入引擎没扫到本包，或本包未启用）\n\n"];
+    }
+
+    if (appRep) {
+        [m appendString:@"【蜂鸟众包进程】\n"];
+        [m appendString:FNSDescribeReport(appRep, NO)];
+        [m appendString:@"\n\n"];
+        NSNumber *ok = appRep[@"installed"];
+        if (ok.unsignedIntValue == 0) {
+            [m appendString:@"一条都没挂上：多半是蜂鸟版本改了类名/方法名，"
+                        @"把上面的「同名关联类」发我看，我按实际名字改。"];
+        }
+    } else {
+        [m appendString:@"【蜂鸟众包进程】\n没有收到任何报告。\n"
+                    @"要么插件没注入进蜂鸟（bundle id 不符、引擎没启用），"
+                    @"要么装完没完整冷启动过 App。\n"
+                    @"先杀掉蜂鸟后台、重开一次，再回来点这里。"];
+    }
+    fns_show(self, @"加载报告", m);
 }
 
 static void fns_about(id self, SEL _cmd) {
     (void)_cmd;
-    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.3",
+    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.4",
              @"超速判定用的是 GPS 速度，不是陀螺仪，所以关传感器对它无效。\n\n本插件分三层：\n"
              @"A 定位层：把 CLLocation.speed 与其平均速度计算钉成 0\n"
              @"C 判定层：超速信号、累积点、提示弹窗全部断开\n"

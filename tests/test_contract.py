@@ -103,7 +103,9 @@ ck('B 层有命中计数（诊断用）', 'FNSNetBlockedCount' in net)
 # ---------- 注入范围 ----------
 filt = plistlib.load(open(os.path.join(ROOT, 'Jibofengniao.plist'), 'rb'))
 bundles = filt['Filter']['Bundles']
-ck('只注入蜂鸟众包', bundles == ['me.ele.ios.LPDCrowdsourceAppStore'], str(bundles))
+ck('注入目标 = 蜂鸟众包 + 设置自检',
+   set(bundles) == {'me.ele.ios.LPDCrowdsourceAppStore', 'com.apple.Preferences'},
+   str(bundles))
 
 # ---------- 设置页 ----------
 info = plistlib.load(open(os.path.join(ROOT, 'prefs', 'Resources', 'Info.plist'), 'rb'))
@@ -186,8 +188,16 @@ net_code = '\n'.join(l for l in net.splitlines() if not l.strip().startswith('//
 ck('B 层热路径不读 CFPreferences',
    'FNSReadConfig' not in net_code and 'FNSCurrentMask()' in net_code)
 ck('B 层掩码来自原子快照', '__atomic_load_n(&g_mask' in tweak)
-ck('拦截计数变化刷新报告', 'blocked != g_last_blocked' in tweak)
-ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.3"' in shared)
+ck('每轮通知/轮询都刷新报告', 'fns_apply_now();\n    fns_report();' in tweak)
+ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.4"' in shared)
+ck('报告三通道齐全',
+   'CFPreferencesSetAppValue' in tweak
+   and '/var/mobile/Library/Preferences/local.jibo.fengniao.overspeed.report.plist' in tweak
+   and 'fns-report.plist' in tweak)
+ck('报告区分 Self/App 两个进程',
+   'SelfReport' in tweak and 'AppReport' in tweak
+   and 'FNSReadReportKey(@"SelfReport")' in prefs)
+ck('报告带 appVer 与关联类', 'appVer' in tweak and 'SpeedDetection' in tweak)
 
 # ---------- 图标交付物 ----------
 icon_dir = os.path.join(ROOT, 'icon')

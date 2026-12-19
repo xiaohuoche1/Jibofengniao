@@ -291,7 +291,8 @@ def main():
             actions = {i['action'] for i in rp.get('items', [])
                        if i.get('cell') == 'PSButtonCell'}
             r.check('按钮动作齐全',
-                    {'diagnose', 'about', 'resetSettings'} <= actions, str(sorted(actions)))
+                    {'diagnose', 'about', 'resetSettings',
+                     'showSponsor', 'joinQQGroup'} <= actions, str(sorted(actions)))
         except Exception as e:
             r.check('Root.plist 可解析', False, str(e))
 
@@ -307,10 +308,17 @@ def main():
             raw = open(exe, 'rb').read()
             for s in (b'PSListController', b'FNSRootListController',
                       b'readPreferenceValue:', b'setPreferenceValue:specifier:',
-                      b'diagnose', b'resetSettings', b'objc_allocateClassPair'):
+                      b'diagnose', b'resetSettings', b'showSponsor', b'joinQQGroup',
+                      b'mqqapi://card/show_pslcard', b'SponsorQR.png',
+                      b'objc_allocateClassPair'):
                 r.check('设置页二进制含 %s' % s.decode(), s in raw)
         else:
             r.check('设置页二进制存在', False)
+
+        qr = os.path.join(bundle, 'SponsorQR.png')
+        r.check('赞助收款码打进 bundle',
+                os.path.exists(qr) and open(qr, 'rb').read(8) == b'\x89PNG\r\n\x1a\n',
+                qr if os.path.exists(qr) else '缺失')
 
         for n, want_size in (('FengNiaoIcon.png', 29), ('FengNiaoIcon@2x.png', 58),
                              ('FengNiaoIcon@3x.png', 87)):

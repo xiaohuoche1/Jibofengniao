@@ -133,7 +133,7 @@ static void fns_diagnose(id self, SEL _cmd) {
 
 static void fns_about(id self, SEL _cmd) {
     (void)_cmd;
-    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.1",
+    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.2",
              @"超速判定用的是 GPS 速度，不是陀螺仪，所以关传感器对它无效。\n\n本插件分三层：\n"
              @"A 定位层：把 CLLocation.speed 与其平均速度计算钉成 0\n"
              @"C 判定层：超速信号、累积点、提示弹窗全部断开\n"
@@ -177,6 +177,109 @@ static void fns_reset(id self, SEL _cmd) {
     [owner presentViewController:a animated:YES completion:nil];
 }
 
+// ------------------------------------------------------------------ 赞助 / QQ 群
+// 这套面板与"季伯灯"设置页同一份实现：半透明蒙层 + 圆角卡片 + 收款码，
+// 点蒙层或"关闭"都能收起；图片缺失时不是空白框，而是明说缺图。
+static void fns_sponsor(id self, SEL _cmd) {
+    (void)_cmd;
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    vc.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+
+    UIControl *backdrop = [[UIControl alloc] initWithFrame:vc.view.bounds];
+    backdrop.backgroundColor = [UIColor clearColor];
+    [backdrop addTarget:self action:@selector(closeSponsorPanel)
+       forControlEvents:UIControlEventTouchUpInside];
+    [vc.view addSubview:backdrop];
+
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    card.layer.cornerRadius = 16.0;
+    card.layer.masksToBounds = YES;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [vc.view addSubview:card];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = @"赞助一下（喝杯饮料）";
+    title.font = [UIFont boldSystemFontOfSize:17];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:title];
+
+    NSBundle *panel = g_panel ?: [NSBundle bundleForClass:[self class]];
+    UIImage *qrImage = [UIImage imageNamed:@"SponsorQR.png"
+                                  inBundle:panel
+             compatibleWithTraitCollection:nil];
+    UIImageView *qr = [[UIImageView alloc] initWithImage:qrImage];
+    qr.contentMode = UIViewContentModeScaleAspectFit;
+    qr.layer.cornerRadius = 8.0;
+    qr.layer.masksToBounds = YES;
+    qr.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:qr];
+
+    UILabel *hint = [[UILabel alloc] init];
+    hint.text = qrImage ? @"微信扫一扫上面的二维码即可赞助，也可以截图后从相册选图付款"
+                        : @"收款码图片缺失，请重新安装插件后再试";
+    hint.font = [UIFont systemFontOfSize:13];
+    hint.textColor = [UIColor secondaryLabelColor];
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.numberOfLines = 0;
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:hint];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setTitle:@"关闭" forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:15];
+    [close addTarget:self action:@selector(closeSponsorPanel)
+    forControlEvents:UIControlEventTouchUpInside];
+    close.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:close];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:300.0],
+
+        [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:16.0],
+        [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [title.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [qr.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:12.0],
+        [qr.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [qr.widthAnchor constraintEqualToConstant:200.0],
+        [qr.heightAnchor constraintEqualToConstant:272.0],
+
+        [hint.topAnchor constraintEqualToAnchor:qr.bottomAnchor constant:10.0],
+        [hint.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
+        [hint.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
+
+        [close.topAnchor constraintEqualToAnchor:hint.bottomAnchor constant:6.0],
+        [close.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [close.heightAnchor constraintEqualToConstant:40.0],
+        [close.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10.0],
+    ]];
+
+    [(UIViewController *)self presentViewController:vc animated:YES completion:nil];
+}
+
+static void fns_close_sponsor(id self, SEL _cmd) {
+    (void)_cmd;
+    [(UIViewController *)self dismissViewControllerAnimated:YES completion:nil];
+}
+
+// 优先群名片深链，失败退回网页；两个 URL 都在运行时才建，不依赖 Info.plist 白名单
+static void fns_join_qq(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    NSURL *qq = [NSURL URLWithString:@"mqqapi://card/show_pslcard?src_type=internal"
+                                     @"&version=1&uin=934601686&card_type=group&source=qrcode"];
+    if (!qq) return;
+    [[UIApplication sharedApplication] openURL:qq options:@{} completionHandler:^(BOOL ok) {
+        if (ok) return;
+        NSURL *web = [NSURL URLWithString:@"https://qun.qq.com/"];
+        if (web) [[UIApplication sharedApplication] openURL:web options:@{} completionHandler:nil];
+    }];
+}
+
 // ------------------------------------------------------------------ 生命周期
 static void fns_view_will_appear(id self, SEL _cmd, BOOL animated) {
     if (g_viewWillAppearOrig)
@@ -213,6 +316,9 @@ static void fns_register_prefs_page(void) {
             {"diagnose",                      (IMP)fns_diagnose,    "v@:"},
             {"about",                         (IMP)fns_about,       "v@:"},
             {"resetSettings",                 (IMP)fns_reset,       "v@:"},
+            {"showSponsor",                   (IMP)fns_sponsor,     "v@:"},
+            {"closeSponsorPanel",             (IMP)fns_close_sponsor, "v@:"},
+            {"joinQQGroup",                   (IMP)fns_join_qq,     "v@:"},
             {"fail:",                         (IMP)fns_fail,        "v@:@"},
         };
         for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {

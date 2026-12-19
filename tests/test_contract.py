@@ -140,9 +140,10 @@ ck('defaults 域统一',
    all(i.get('defaults') == 'local.jibo.fengniao.overspeed' for i in switches))
 
 actions = {i['action'] for i in root['items'] if i.get('cell') == 'PSButtonCell'}
-ck('3 个按钮动作', len(actions) == 3, str(sorted(actions)))
+ck('5 个按钮动作', len(actions) == 5, str(sorted(actions)))
 for a, impl in (('diagnose', 'fns_diagnose'), ('about', 'fns_about'),
-                ('resetSettings', 'fns_reset')):
+                ('resetSettings', 'fns_reset'), ('showSponsor', 'fns_sponsor'),
+                ('joinQQGroup', 'fns_join_qq')):
     ck('动作 %s 有实现 %s' % (a, impl), '"%s"' % a in prefs and impl in prefs)
 
 # ---------- PreferenceLoader ----------
@@ -153,6 +154,12 @@ ck('PreferenceLoader bundle 名一致',
    loader['entry']['bundle'] == 'FengNiaoPrefs', loader['entry']['bundle'])
 ck('PreferenceLoader detail 类一致',
    loader['entry']['detail'] == 'FNSRootListController', loader['entry']['detail'])
+
+ck('赞助面板方法已注册', '{"showSponsor",' in prefs)
+ck('关闭方法已注册', '{"closeSponsorPanel",' in prefs)
+ck('QQ 群深链 uin 正确', 'uin=934601686' in prefs)
+p_qr = os.path.join(ROOT, 'prefs', 'Resources', 'SponsorQR.png')
+ck('收款码资源存在', os.path.exists(p_qr) and open(p_qr, 'rb').read(8) == b'\x89PNG\r\n\x1a\n')
 
 # ---------- 图标 ----------
 for n, want in (('FengNiaoIcon.png', 29), ('FengNiaoIcon@2x.png', 58),
@@ -180,7 +187,7 @@ ck('B 层热路径不读 CFPreferences',
    'FNSReadConfig' not in net_code and 'FNSCurrentMask()' in net_code)
 ck('B 层掩码来自原子快照', '__atomic_load_n(&g_mask' in tweak)
 ck('拦截计数变化刷新报告', 'blocked != g_last_blocked' in tweak)
-ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.1"' in shared)
+ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.2"' in shared)
 
 print('\n%d checks, %d failed' % (checks, len(fails)))
 if fails:

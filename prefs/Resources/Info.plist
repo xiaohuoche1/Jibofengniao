@@ -19,9 +19,9 @@
 	<key>CFBundleIconFile</key>
 	<string>FengNiaoIcon.png</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.1</string>
+	<string>0.1.2</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>NSPrincipalClass</key>
 	<string>FNSRootListController</string>
 </dict>

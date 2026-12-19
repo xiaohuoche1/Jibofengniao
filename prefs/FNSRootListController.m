@@ -1,0 +1,228 @@
+// FNSRootListController.m — 设置页（运行时注册，与"季伯传感器"同一套成熟写法）
+//
+// 关键约束（上次踩过的坑，这里直接规避）：
+//   1) PSListController 的表格行数读的是它自己缓存的 _specifiers ivar，
+//      只覆盖 -specifiers 不写回 ivar 就会得到"表在、0 行"的空白页。
+//   2) 必须实现 -bundle，否则 loadSpecifiersFromPlistName: 拿不到 Root.plist。
+//   3) 不静态声明假的 PSListController（ivar 布局会错位），全部运行时注册。
+//   4) 不 import Preferences 私有头（RootHide Theos 没有 stub，链接会失败）。
+//   5) 不能用 performSelector 转发（ARC + -Werror 下直接编译失败）。
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#include <dlfcn.h>
+#import "FNSShared.h"
+
+static NSBundle *g_panel;
+static Ivar      g_rows;
+static char      g_rows_fallback;
+static IMP       g_viewWillAppearOrig;
+
+extern uint32_t FNSNetBlockedCount(void);
+
+@interface NSObject (FNSPrefsRuntime)
+- (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+- (void)reloadSpecifiers;
+- (id)propertyForKey:(NSString *)key;
+@end
+
+static NSDictionary *FNSReadReport(void) {
+    CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
+    CFPreferencesAppSynchronize(d);
+    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("Report"), d);
+    CFRelease(d);
+    id obj = CFBridgingRelease(v);
+    return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
+}
+
+// ------------------------------------------------------------------ bundle
+static NSBundle *fns_bundle(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return g_panel;
+}
+
+// ------------------------------------------------------------------ 列表
+static NSArray *fns_specifiers(id self, SEL _cmd) {
+    (void)_cmd;
+    NSArray *items = g_rows ? object_getIvar(self, g_rows) : nil;
+    if (items.count == 0) items = objc_getAssociatedObject(self, &g_rows_fallback);
+    if (items.count > 0) return items;
+    items = [(id)self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (items.count > 0) {
+        if (g_rows) object_setIvarWithStrongDefault(self, g_rows, items);
+        else objc_setAssociatedObject(self, &g_rows_fallback, items,
+                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return items;
+}
+
+// ------------------------------------------------------------------ 弹窗
+static void fns_show(id self, NSString *title, NSString *message) {
+    UIViewController *owner = (UIViewController *)self;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title
+                                                             message:message
+                                                      preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [owner presentViewController:a animated:YES completion:nil];
+}
+
+static void fns_fail(id self, SEL _cmd, NSString *why);
+
+// ------------------------------------------------------------------ 存取值
+static id fns_read_pref(id self, SEL _cmd, id specifier) {
+    (void)self; (void)_cmd;
+    NSString *key = [(id)specifier propertyForKey:@"key"];
+    if (![key isKindOfClass:NSString.class]) return nil;
+    FNSConfig c = FNSReadConfig();
+    if ([key isEqualToString:@"fns.enabled"])    return @(c.enabled);
+    if ([key isEqualToString:@"fns.keepCourse"]) return @(c.keepCourse);
+    if ([key isEqualToString:@"fns.maxSpeed"])   return @(c.maxSpeed);
+    uint32_t bit = FNSBitForKey(key);
+    if (bit) return @((c.mask & bit) != 0);
+    return nil;
+}
+
+static void fns_set_pref(id self, SEL _cmd, id value, id specifier) {
+    (void)_cmd;
+    NSString *key = [(id)specifier propertyForKey:@"key"];
+    if (![key isKindOfClass:NSString.class]) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)value, CFSTR(FNS_DOMAIN));
+    if (!CFPreferencesAppSynchronize(CFSTR(FNS_DOMAIN))) {
+        fns_fail(self, _cmd, @"偏好同步失败");
+        return;
+    }
+    // 写后独立读回校验
+    id back = fns_read_pref(self, _cmd, specifier);
+    if (back == nil || ![back isEqual:value]) {
+        fns_fail(self, _cmd, @"读回校验失败");
+        return;
+    }
+    FNSNotifyChange();
+}
+
+static void fns_fail(id self, SEL _cmd, NSString *why) {
+    (void)_cmd;
+    [(id)self reloadSpecifiers];
+    fns_show(self, @"未能确认保存",
+             [NSString stringWithFormat:@"%@。当前状态不确定，请重新进入设置确认。", why]);
+}
+
+// ------------------------------------------------------------------ 动作
+static void fns_diagnose(id self, SEL _cmd) {
+    (void)_cmd;
+    NSDictionary *r = FNSReadReport();
+    if (!r) {
+        fns_show(self, @"还没有收到进程报告",
+                 @"说明插件尚未在蜂鸟众包里加载。\n\n先完整冷启动一次 App，再回来点这个按钮。");
+        return;
+    }
+    FNSConfig c = FNSReadConfig();
+    NSString *m = [NSString stringWithFormat:
+        @"版本：%@\nPID：%@\n已挂 Hook：%@ / %@\n缺失接口：%@\n类型不符跳过：%@\n当前掩码：0x%x\n已拦截上报：%@ 次\n\n总开关：%@\n保留航向：%@",
+        r[@"version"] ?: @"?", r[@"pid"] ?: @"?",
+        r[@"installed"] ?: @"?", r[@"total"] ?: @"?",
+        r[@"missing"] ?: @"?", r[@"mismatch"] ?: @"?",
+        [r[@"mask"] unsignedIntValue],
+        r[@"netBlocked"] ?: @"0",
+        c.enabled ? @"开" : @"关",
+        c.keepCourse ? @"是" : @"否"];
+    fns_show(self, @"最近一次加载报告", m);
+}
+
+static void fns_about(id self, SEL _cmd) {
+    (void)_cmd;
+    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.0",
+             @"超速判定用的是 GPS 速度，不是陀螺仪，所以关传感器对它无效。\n\n本插件分三层：\n"
+             @"A 定位层：把 CLLocation.speed 与其平均速度计算钉成 0\n"
+             @"C 判定层：超速信号、累积点、提示弹窗全部断开\n"
+             @"B 上报层：拦截 iOverSpeed 相关上报请求\n\n"
+             @"注意：只能阻止新的判定与上报，服务器上已经存在的记录不会消失。");
+}
+
+static void fns_reset(id self, SEL _cmd) {
+    (void)_cmd;
+    UIViewController *owner = (UIViewController *)self;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"恢复默认？"
+        message:@"总开关关闭、各层恢复为启用、保留航向恢复。不会改动其他插件或系统设置。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak __typeof(owner) weakOwner = owner;
+    [a addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive
+                                       handler:^(UIAlertAction *x) {
+        (void)x;
+        FNSConfig d = FNSTrueConfig();
+        CFPreferencesSetAppValue(CFSTR("fns.enabled"),
+                                 (__bridge CFPropertyListRef)@(d.enabled), CFSTR(FNS_DOMAIN));
+        CFPreferencesSetAppValue(CFSTR("fns.keepCourse"),
+                                 (__bridge CFPropertyListRef)@(d.keepCourse), CFSTR(FNS_DOMAIN));
+        CFPreferencesSetAppValue(CFSTR("fns.maxSpeed"),
+                                 (__bridge CFPropertyListRef)@(d.maxSpeed), CFSTR(FNS_DOMAIN));
+        for (NSNumber *b in FNSAllBits()) {
+            NSString *k = FNSKeyForBit(b.unsignedIntValue);
+            if (!k) continue;
+            CFPreferencesSetAppValue((__bridge CFStringRef)k,
+                                     (__bridge CFPropertyListRef)@(YES), CFSTR(FNS_DOMAIN));
+        }
+        BOOL ok = CFPreferencesAppSynchronize(CFSTR(FNS_DOMAIN));
+        FNSNotifyChange();
+        id owner2 = weakOwner;
+        if (!owner2) return;
+        [(id)owner2 reloadSpecifiers];
+        fns_show(owner2, ok ? @"已恢复默认" : @"同步失败",
+                 ok ? @"默认值已写入并广播；已运行的 App 会在下一次定位更新时生效。"
+                    : @"写入未能确认，请重新进入设置检查。");
+    }]];
+    [owner presentViewController:a animated:YES completion:nil];
+}
+
+// ------------------------------------------------------------------ 生命周期
+static void fns_view_will_appear(id self, SEL _cmd, BOOL animated) {
+    if (g_viewWillAppearOrig)
+        ((void (*)(id, SEL, BOOL))g_viewWillAppearOrig)(self, _cmd, animated);
+    [(id)self reloadSpecifiers];
+}
+
+// ------------------------------------------------------------------ 注册
+__attribute__((constructor))
+static void fns_register_prefs_page(void) {
+    @autoreleasepool {
+        Dl_info info = {0};
+        if (!dladdr((void *)&fns_register_prefs_page, &info) || !info.dli_fname) return;
+        NSString *exe = [NSString stringWithUTF8String:info.dli_fname];
+        g_panel = [NSBundle bundleWithPath:exe.stringByDeletingLastPathComponent];
+        if (!g_panel) return;
+
+        Class parent = NSClassFromString(@"PSListController");
+        if (!parent) return;
+        if (NSClassFromString(@"FNSRootListController")) return;
+
+        Class cls = objc_allocateClassPair(parent, "FNSRootListController", 0);
+        if (!cls) return;
+
+        g_rows = class_getInstanceVariable(parent, "_specifiers");
+        Method vwa = class_getInstanceMethod(parent, @selector(viewWillAppear:));
+        if (vwa) g_viewWillAppearOrig = method_getImplementation(vwa);
+
+        struct { const char *sel; IMP imp; const char *types; } methods[] = {
+            {"specifiers",                    (IMP)fns_specifiers,  "@@:"},
+            {"bundle",                        (IMP)fns_bundle,      "@@:"},
+            {"readPreferenceValue:",          (IMP)fns_read_pref,   "@@:@"},
+            {"setPreferenceValue:specifier:", (IMP)fns_set_pref,    "v@:@@@"},
+            {"diagnose",                      (IMP)fns_diagnose,    "v@:"},
+            {"about",                         (IMP)fns_about,       "v@:"},
+            {"resetSettings",                 (IMP)fns_reset,       "v@:"},
+            {"fail:",                         (IMP)fns_fail,        "v@:@"},
+        };
+        for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
+            class_addMethod(cls, sel_registerName(methods[i].sel),
+                            methods[i].imp, methods[i].types);
+        }
+        if (g_viewWillAppearOrig && vwa) {
+            class_addMethod(cls, @selector(viewWillAppear:),
+                            (IMP)fns_view_will_appear, method_getTypeEncoding(vwa));
+        }
+        objc_registerClassPair(cls);
+    }
+}

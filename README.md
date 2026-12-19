@@ -108,9 +108,32 @@ make clean package THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_DEBUG=0
 - 二进制字符串实证：三层目标 selector + `iOverSpeed` + `MtopApiRequest` 均在产物内
 - 设置页：`NSPrincipalClass`、7 个开关、get/set 绑定、3 个按钮动作、图标尺寸
 
-**未完成**：真机安装、注入、超速判定实测。
+**未完成**：超速判定实测（注入已确认可用，见下）。
 
 CI 全绿只代表能编译、结构和签名自洽，**不代表设备上真的不判超速**。
+
+## 真机实测记录（2026-12-19）
+
+环境由崩溃日志坐实，不再按口述推断：
+
+| 项 | 实测值 |
+|---|---|
+| 系统 | iOS **16.5 (20F66)**，非 17.3.1 |
+| 机型 | iPhone15,3（iPhone 14 Pro Max，A16） |
+| 越狱 | roothide（Dopamine 系），jbroot = `/private/var/containers/Bundle/Application/.jbroot-D9E03881D908EFBE` |
+| dylib 落点 | `<jbroot>/usr/lib/TweakInject/Jibofengniao.dylib`（**镜像已加载**） |
+| 蜂鸟版本 | 10.12.2（60276381），与逆向目标一致 |
+
+`Jibofengniao.dylib` 出现在 `usedImages` 里 → 注入链路是通的，此前的“报告为空”属于报告通道/代码问题，不是没注入。
+
+崩溃定性：`EXC_CRASH / SIGABRT`，`lastExceptionBacktrace` 走
+`__CFExceptionProem → ___forwarding___ → _CF_forwarding_prep_0`，即**未捕获的 unrecognized selector**，
+抛出点在蜂鸟自身 `dispatch_once` 初始化链内（启动后约 4 秒）。
+
+**0.1.6 修复**：`_filterByConditionsSpeedPoints:...` 原来返回 `[NSArray array]`（不可变），
+调用方拿到后直接 `-addObject:` → `-[__NSArrayI addObject:]: unrecognized selector` → abort。
+改为返回 `[NSMutableArray array]`。同时装一层 `-doesNotRecognizeSelector:` 守卫：
+再遇到未知选择器只往 `fns-boot.txt` 记一行 `unrecognized [类 选择器]`，不再把 App 打崩。
 
 ## 安装后怎么验证
 

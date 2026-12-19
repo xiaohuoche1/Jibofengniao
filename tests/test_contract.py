@@ -64,6 +64,10 @@ ck('C 层：断开 addOverSpeedPoint:',
    '"HBTrafficSafetySpeedDetectionHelper", "addOverSpeedPoint:"' in tweak)
 ck('C 层：条件筛选返回空',
    '"_filterByConditionsSpeedPoints:overSpeedPointModel:baseRecordTime:"' in tweak)
+ck('筛选结果必须是可变数组（不可变数组会被调用方 addObject 打崩）',
+   'return [NSMutableArray array];' in tweak)
+ck('安装 unrecognized selector 崩溃守卫',
+   'doesNotRecognizeSelector:' in tweak and 'fns_dnr' in tweak)
 ck('C 层：不弹提示 shouldShowWarningForSpeed:',
    '"HBOverSpeedWarningManager", "shouldShowWarningForSpeed:"' in tweak)
 ck('C 层：不触发提示 triggerOverSpeedWarning:',
@@ -187,7 +191,7 @@ ck('B 层热路径不读 CFPreferences',
    'FNSReadConfig' not in net_code and 'FNSCurrentMask()' in net_code)
 ck('B 层掩码来自原子快照', '__atomic_load_n(&g_mask' in tweak)
 ck('每轮通知/轮询都刷新报告', 'fns_apply_now();\n    fns_report();' in tweak)
-ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.5"' in shared)
+ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.6"' in shared)
 ck('报告三通道齐全',
    'CFPreferencesSetAppValue' in tweak
    and 'local.jibo.fengniao.overspeed.report-%@.plist' in tweak

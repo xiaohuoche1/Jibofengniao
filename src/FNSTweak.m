@@ -58,6 +58,9 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // 给 B 层（网络层）用的无锁快照：-async 是热路径，绝不能在那里读 CFPreferences
 uint32_t FNSCurrentMask(void);
+
+// 启动面包屑（定义在文件末尾，崩溃守卫要提前用）
+static void fns_boot_mark(NSString *phase);
 uint32_t FNSCurrentMask(void) {
     return __atomic_load_n(&g_mask, __ATOMIC_RELAXED);
 }
@@ -95,9 +98,25 @@ static void fns_noop_id(id self, SEL _cmd, id arg) {
 }
 
 // C 层：条件筛选返回空数组
+// 必须返回可变数组：真机实测调用方拿到结果后直接 -addObject:，
+// 返回不可变 NSArray 会抛 unrecognized selector（-[__NSArrayI addObject:]）
+// → 未捕获异常 → abort，表现就是冷启动 4 秒后闪退。
 static id fns_empty_filter(id self, SEL _cmd, id points, id model, double base) {
     (void)self; (void)_cmd; (void)points; (void)model; (void)base;
-    return [NSArray array];
+    return [NSMutableArray array];
+}
+
+// 崩溃守卫：把「unrecognized selector」从 abort 降级为一条面包屑。
+// 只做记录 + 吞掉，不改变正常消息路径；目的是即使还有未知选择器，
+// App 也能起来，并且 fns-boot.txt 里能直接看到是谁调了什么。
+static void fns_dnr(id self, SEL _cmd, SEL aSelector) {
+    @try {
+        fns_boot_mark([NSString stringWithFormat:@"unrecognized [%@ %@]",
+                       NSStringFromClass([self class]) ?: @"<nil-class>",
+                       NSStringFromSelector(aSelector) ?: @"<nil-sel>"]);
+    } @catch (NSException *e) {
+        (void)e;
+    }
 }
 
 // C 层：恒定不弹提示
@@ -378,6 +397,16 @@ static void fns_ctor(void) {
             fns_boot_mark(@"ctor:enter");
             fns_refresh();
             fns_boot_mark(@"ctor:config");
+
+            // 崩溃守卫先装：此后任何未知选择器都只留一条面包屑，不再 abort。
+            // 只在类型编码吻合时替换，避免动到别的实现。
+            Method dnr = class_getInstanceMethod([NSObject class],
+                                                 @selector(doesNotRecognizeSelector:));
+            if (dnr && strcmp(method_getTypeEncoding(dnr), "v24@0:8:16") == 0) {
+                method_setImplementation(dnr, (IMP)fns_dnr);
+                fns_boot_mark(@"ctor:guard");
+            }
+
             fns_install();
             fns_apply_now();
             fns_boot_mark([NSString stringWithFormat:@"ctor:hooks ok=%u missing=%u mismatch=%u",

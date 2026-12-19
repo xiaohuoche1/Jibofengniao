@@ -27,10 +27,14 @@ extern uint32_t FNSNetBlockedCount(void);
 - (id)propertyForKey:(NSString *)key;
 @end
 
-static NSString *const kFNSReportFile =
-    @"/var/mobile/Library/Preferences/local.jibo.fengniao.overspeed.report.plist";
+// 报告可能出现在三个位置：cfprefsd、共享 plist、以及（仅 App）沙盒 Documents。
+// 这里按"先 cfprefsd 再文件"读，读不到才算没有。
+static NSArray *FNSReportDirs(void) {
+    return @[@"/var/mobile/Library/Preferences",
+             @"/var/jb/var/mobile/Library/Preferences",
+             @"/var/jb/tmp"];
+}
 
-// 先问 cfprefsd，再读共享文件；两条都拿不到才算"没有报告"
 static NSDictionary *FNSReadReportKey(NSString *key) {
     CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
     CFPreferencesAppSynchronize(d);
@@ -39,9 +43,14 @@ static NSDictionary *FNSReadReportKey(NSString *key) {
     id obj = CFBridgingRelease(v);
     if ([obj isKindOfClass:NSDictionary.class]) return obj;
 
-    NSDictionary *all = [NSDictionary dictionaryWithContentsOfFile:kFNSReportFile];
-    id f = [all isKindOfClass:NSDictionary.class] ? all[key] : nil;
-    return [f isKindOfClass:NSDictionary.class] ? f : nil;
+    for (NSString *dir in FNSReportDirs()) {
+        NSString *p = [dir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"local.jibo.fengniao.overspeed.report-%@.plist", key]];
+        NSDictionary *all = [NSDictionary dictionaryWithContentsOfFile:p];
+        id f = [all isKindOfClass:NSDictionary.class] ? all[key] : nil;
+        if ([f isKindOfClass:NSDictionary.class]) return f;
+    }
+    return nil;
 }
 
 static NSString *FNSDescribeReport(NSDictionary *r, BOOL selfReport) {
@@ -163,8 +172,8 @@ static void fns_diagnose(id self, SEL _cmd) {
         [m appendString:FNSDescribeReport(selfRep, YES)];
         [m appendString:@"\n\n（能看到这段，说明注入引擎本身工作正常）\n\n"];
     } else {
-        [m appendString:@"【注入自检 · 本设置页进程】\n未加载"
-                    @"（注入引擎没扫到本包，或本包未启用）\n\n"];
+        [m appendString:@"【注入自检 · 本设置页进程】\n未加载。\n"
+                    @"注：部分注入引擎本来就不往设置进程里注，这一段为空不代表插件没装。\n\n"];
     }
 
     if (appRep) {
@@ -187,7 +196,7 @@ static void fns_diagnose(id self, SEL _cmd) {
 
 static void fns_about(id self, SEL _cmd) {
     (void)_cmd;
-    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.4",
+    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.5",
              @"超速判定用的是 GPS 速度，不是陀螺仪，所以关传感器对它无效。\n\n本插件分三层：\n"
              @"A 定位层：把 CLLocation.speed 与其平均速度计算钉成 0\n"
              @"C 判定层：超速信号、累积点、提示弹窗全部断开\n"

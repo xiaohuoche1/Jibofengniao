@@ -219,10 +219,9 @@ def main():
         try:
             f = plistlib.load(open(filt, 'rb'))
             bundles = f.get('Filter', {}).get('Bundles', [])
-            # 蜂鸟众包 + 设置自检；不能放宽到 UIKit（否则每个 App 都被注入）
-            r.check('过滤规则 = 蜂鸟众包 + 设置自检',
-                    set(bundles) == {'me.ele.ios.LPDCrowdsourceAppStore',
-                                     'com.apple.Preferences'}, str(bundles))
+            # 只注入蜂鸟众包，不能放宽到 UIKit（否则每个 App 都被注入）
+            r.check('过滤规则只含蜂鸟众包',
+                    bundles == ['me.ele.ios.LPDCrowdsourceAppStore'], str(bundles))
         except Exception as e:
             r.check('过滤 plist 可解析', False, str(e))
 

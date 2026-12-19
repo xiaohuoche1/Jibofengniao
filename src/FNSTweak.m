@@ -235,27 +235,35 @@ static NSString *fns_related_classes(void) {
     static NSString *cache = nil;
     if (cache) return cache;
     NSMutableArray *hit = [NSMutableArray array];
-    int count = objc_getClassList(NULL, 0);
-    if (count > 0) {
-        Class *classes = (Class *)calloc((size_t)count, sizeof(Class));
-        if (classes) {
-            count = objc_getClassList(classes, count);
-            for (int i = 0; i < count && hit.count < 24; ++i) {
-                const char *n = class_getName(classes[i]);
-                if (!n) continue;
-                if (strstr(n, "OverSpeed") || strstr(n, "SpeedDetection") ||
-                    strstr(n, "TrafficSafety") || strstr(n, "CVUserSpace")) {
-                    [hit addObject:[NSString stringWithUTF8String:n]];
+    @try {
+        int count = objc_getClassList(NULL, 0);
+        if (count > 0) {
+            Class *classes = (Class *)calloc((size_t)count, sizeof(Class));
+            if (classes) {
+                count = objc_getClassList(classes, count);
+                for (int i = 0; i < count && hit.count < 24; ++i) {
+                    const char *n = class_getName(classes[i]);
+                    if (!n) continue;
+                    if (!(strstr(n, "OverSpeed") || strstr(n, "SpeedDetection") ||
+                          strstr(n, "TrafficSafety") || strstr(n, "CVUserSpace"))) {
+                        continue;
+                    }
+                    // Swift/混淆类名可能是非 UTF-8，stringWithUTF8String: 会返回 nil，
+                    // 直接 addObject:nil 就是启动期 NSInvalidArgumentException。
+                    NSString *s = [NSString stringWithUTF8String:n];
+                    [hit addObject:(s ?: @"<non-utf8>")];
                 }
+                free(classes);
             }
-            free(classes);
         }
+    } @catch (NSException *e) {
+        (void)e;
     }
     cache = hit.count ? [hit componentsJoinedByString:@","] : @"";
     return cache;
 }
 
-static void fns_report(void) {
+static void fns_report_impl(void) {
     NSBundle *main = [NSBundle mainBundle];
     NSString *bid = main.bundleIdentifier ?: @"?";
     NSString *exec = main.infoDictionary[@"CFBundleExecutable"] ?: @"?";
@@ -292,13 +300,23 @@ static void fns_report(void) {
     CFPreferencesAppSynchronize(d);
     CFRelease(d);
 
-    // 2) 共享文件（连 cfprefsd 都不经过）
-    NSString *path = @"/var/mobile/Library/Preferences/local.jibo.fengniao.overspeed.report.plist";
-    NSMutableDictionary *all = [NSMutableDictionary dictionary];
-    NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
-    if ([old isKindOfClass:NSDictionary.class]) [all addEntriesFromDictionary:old];
-    all[key] = rep;
-    [all writeToFile:path atomically:YES];
+    // 2) 共享文件：先问目录是否真的可写，不可写就跳过。
+    //    沙盒里直接撞写会被拒（甚至把启动期搞乱），先探权限再动手。
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in @[@"/var/mobile/Library/Preferences",
+                            @"/var/jb/var/mobile/Library/Preferences",
+                            @"/var/jb/tmp"]) {
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) continue;
+        if (![fm isWritableFileAtPath:dir]) continue;
+        NSString *path = [dir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"local.jibo.fengniao.overspeed.report-%@.plist", key]];
+        NSMutableDictionary *all = [NSMutableDictionary dictionary];
+        NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
+        if ([old isKindOfClass:NSDictionary.class]) [all addEntriesFromDictionary:old];
+        all[key] = rep;
+        [all writeToFile:path atomically:YES];
+    }
 
     // 3) 宿主沙盒 Documents（只有 App 进程写，Settings 自己不用）
     if (!inPrefs) {
@@ -308,6 +326,15 @@ static void fns_report(void) {
             [rep writeToFile:[docs stringByAppendingPathComponent:@"fns-report.plist"]
                   atomically:YES];
         }
+    }
+}
+
+// 诊断代码再出问题也不许把宿主带崩：整段包 @try
+static void fns_report(void) {
+    @try {
+        fns_report_impl();
+    } @catch (NSException *e) {
+        syslog(LOG_ERR, "[FengNiao Overspeed] report failed: %s", e.reason.UTF8String ?: "?");
     }
 }
 
@@ -324,14 +351,45 @@ static void fns_on_change(void) {
 // 定时器随之取消，兜底轮询会静默失效（只留 Darwin 通知那一条路）。
 static dispatch_source_t g_poll_timer = NULL;
 
+// 启动面包屑：写在宿主沙盒 Documents/fns-boot.txt，Filza 能直接看。
+// 崩在哪一步，最后一行就是哪一步——真机没日志也能定位。
+static void fns_boot_mark(NSString *phase) {
+    @try {
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                              NSUserDomainMask, YES) firstObject];
+        if (docs.length == 0) return;
+        NSString *p = [docs stringByAppendingPathComponent:@"fns-boot.txt"];
+        NSMutableString *log = [NSMutableString string];
+        NSString *old = [NSString stringWithContentsOfFile:p
+                                                  encoding:NSUTF8StringEncoding
+                                                     error:NULL];
+        if (old.length > 0) [log appendString:old];
+        [log appendFormat:@"%@  %@  pid=%d\n", [NSDate date], phase, (int)getpid()];
+        [log writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    } @catch (NSException *e) {
+        (void)e;
+    }
+}
+
 __attribute__((constructor))
 static void fns_ctor(void) {
     @autoreleasepool {
-        fns_refresh();
-        fns_install();
-        fns_apply_now();
-        FNSNetInstall();
-        fns_report();
+        @try {
+            fns_boot_mark(@"ctor:enter");
+            fns_refresh();
+            fns_boot_mark(@"ctor:config");
+            fns_install();
+            fns_apply_now();
+            fns_boot_mark([NSString stringWithFormat:@"ctor:hooks ok=%u missing=%u mismatch=%u",
+                           g_ok, g_missing, g_mismatch]);
+            FNSNetInstall();
+            fns_boot_mark(@"ctor:net");
+            fns_report();
+            fns_boot_mark(@"ctor:report");
+        } @catch (NSException *e) {
+            fns_boot_mark([NSString stringWithFormat:@"ctor:exception %@", e.reason]);
+        }
+
         syslog(LOG_NOTICE,
                "[FengNiao Overspeed %s] hooks=%u/%zu missing=%u mismatch=%u mask=0x%x",
                FNS_VERSION.UTF8String, g_ok, FNS_RULE_COUNT, g_missing, g_mismatch,
@@ -354,5 +412,6 @@ static void fns_ctor(void) {
         dispatch_source_set_event_handler(timer, ^{ fns_on_change(); });
         g_poll_timer = timer;             // 强引用，别删
         dispatch_resume(g_poll_timer);
+        fns_boot_mark(@"ctor:done");
     }
 }

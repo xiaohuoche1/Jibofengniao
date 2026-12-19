@@ -187,7 +187,21 @@ ck('B 层热路径不读 CFPreferences',
    'FNSReadConfig' not in net_code and 'FNSCurrentMask()' in net_code)
 ck('B 层掩码来自原子快照', '__atomic_load_n(&g_mask' in tweak)
 ck('拦截计数变化刷新报告', 'blocked != g_last_blocked' in tweak)
-ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.2"' in shared)
+ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.3"' in shared)
+
+# ---------- 图标交付物 ----------
+icon_dir = os.path.join(ROOT, 'icon')
+same = True
+for n, _ in (('FengNiaoIcon.png', 29), ('FengNiaoIcon@2x.png', 58),
+             ('FengNiaoIcon@3x.png', 87)):
+    a = os.path.join(ROOT, 'prefs', 'Resources', n)
+    b = os.path.join(icon_dir, n)
+    if not (os.path.exists(a) and os.path.exists(b)) or open(a, 'rb').read() != open(b, 'rb').read():
+        same = False
+ck('打包图标与 icon/ 交付物字节一致', same)
+ck('图标 SVG 源在库', os.path.exists(os.path.join(icon_dir, 'FengNiaoIcon.svg')))
+ck('图标 SHA256SUMS 在库', os.path.exists(os.path.join(icon_dir, 'SHA256SUMS')))
+ck('resources.py 不再自绘（采用交付物）', 'def draw(' not in read('resources.py') and 'icon' in read('resources.py'))
 
 print('\n%d checks, %d failed' % (checks, len(fails)))
 if fails:

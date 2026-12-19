@@ -1,4 +1,4 @@
-# 蜂鸟超速屏蔽 · 0.1.2
+# 蜂鸟超速屏蔽 · 0.1.3
 
 屏蔽蜂鸟众包（`me.ele.ios.LPDCrowdsourceAppStore`，饿了么骑手端）的 GPS 超速判定与上报。
 目标 iOS 15.0–17.3.1 全系列机型，rootless / roothide 双引擎。
@@ -64,6 +64,10 @@ CVUserSpace -calculateOverSpeedSignal:  ← 阈值比较
 而 Linux clang11 旧 ABI 编出的 arm64e 切片会在加载期 `readClass` 自有类时 SIGBUS。
 **为什么设置页必须双切片**：Preferences 进程 `dlopen` 只接受 arm64e，arm64 单切片报
 `have 'arm64', need 'arm64e'`；A11 及更早机型又只有 arm64。原生 arm64e 需 macOS Xcode 工具链（CI 已固定）。
+
+## 0.1.3 改了什么
+
+- 换成「限速盾」图标集（`icon/`，29/58/87 三档，SVG 源同目录）。`resources.py` 不再程序自绘，改为拷贝交付物并做 PNG 头 + 边长 + SHA256 三重校验，两处放置（bundle 与 PreferenceLoader）。
 
 ## 0.1.2 改了什么
 

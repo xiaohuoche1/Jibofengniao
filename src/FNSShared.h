@@ -6,7 +6,7 @@
 #import <Foundation/Foundation.h>
 #include <stdint.h>
 
-#define FNS_VERSION  @"0.1.2"
+#define FNS_VERSION  @"0.1.3"
 #define FNS_DOMAIN   "local.jibo.fengniao.overspeed"
 #define FNS_STATUS   "local.jibo.fengniao.overspeed.status"
 #define FNS_CHANGED  "local.jibo.fengniao.overspeed/changed"

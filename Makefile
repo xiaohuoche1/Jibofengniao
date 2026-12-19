@@ -1,14 +1,19 @@
 TARGET = iphone:clang:latest:15.0
 THEOS_PACKAGE_SCHEME ?= rootless
 
-# 架构按 scheme 显式决定，不依赖外部环境推断：
-#   rootless（iphoneos-arm64）  -> arm64（arm64e 设备向后兼容加载）
-#   roothide（iphoneos-arm64e） -> arm64e（隐根环境的主力 ABI）
-ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
-ARCHS = arm64e
-else
+# 架构策略（真机实测结论，别"顺手"改回 arm64e 主 dylib）：
+#
+#   主 dylib：两种环境都只出 arm64。
+#     - rootless：arm64e 设备向下兼容加载 arm64。
+#     - roothide：ellekit / TweakInject 接受 arm64；而用 Linux clang11 旧 ABI
+#       编出来的 arm64e 切片会在加载期 readClass 自有类时 SIGBUS。
+#
+#   设置页二进制：两种环境都必须 arm64 + arm64e 双切片。
+#     Preferences 进程 dlopen 只接受 arm64e，arm64 单切片会报
+#     "have 'arm64', need 'arm64e'"；而 A11 及更早机型只有 arm64。
+#     原生 arm64e 需 macOS Xcode 工具链，CI 已固定 macos-15-intel。
 ARCHS = arm64
-endif
+FengNiaoPrefs_ARCHS = arm64 arm64e
 export ARCHS
 
 INSTALL_TARGET_PROCESSES = SpringBoard

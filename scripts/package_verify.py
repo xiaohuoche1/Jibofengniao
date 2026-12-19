@@ -72,9 +72,10 @@ def pac_count(path, arch):
 def verify_executable(r, label, path, want_arches):
     """对一个可执行 Mach-O 做结构 + 签名校验。
 
-    want_arches 由 scheme 决定：
-      rootless（iphoneos-arm64）  交付 arm64 切片，arm64e 设备向后兼容加载
-      roothide（iphoneos-arm64e） 交付 arm64e 切片
+    want_arches 由调用方按目标给定：
+      主 dylib 两种环境都只交付 arm64（arm64e 设备向后兼容；旧 ABI arm64e
+      切片会在 readClass 自有类时 SIGBUS）
+      设置页二进制交付 arm64 + arm64e 双切片（Preferences 进程只收 arm64e）
     """
     info = macho_sig.parse(path)
     missing = [a for a in want_arches if a not in info]
@@ -251,8 +252,9 @@ def main():
                   b'speedAccuracy', b'iOverSpeed', b'MtopApiRequest'):
             r.check('二进制含 %s' % s.decode(), s in raw)
 
-        want = ('arm64e',) if scheme == 'roothide' else ('arm64',)
-        info = verify_executable(r, '主 dylib', tweak, want)
+        # 主 dylib 两种环境都只交付 arm64：roothide 下 ellekit/TweakInject
+        # 接受 arm64，而 Linux clang11 旧 ABI 的 arm64e 切片加载期会 SIGBUS。
+        info = verify_executable(r, '主 dylib', tweak, ('arm64',))
         print('cd: ' + json.dumps({a: (d.get('cd') or {}) for a, d in info.items()},
                                   ensure_ascii=False))
 
@@ -295,8 +297,9 @@ def main():
 
         exe = os.path.join(bundle, 'FengNiaoPrefs')
         if os.path.exists(exe):
-            want2 = ('arm64e',) if scheme == 'roothide' else ('arm64',)
-            verify_executable(r, '设置页二进制', exe, want2)
+            # Preferences 进程 dlopen 只接受 arm64e；A11 及更早机型只跑 arm64。
+            # 单切片会在其中一侧报 have 'arm64', need 'arm64e'，必须双切片。
+            verify_executable(r, '设置页二进制', exe, ('arm64', 'arm64e'))
             rc, out, _ = run(['otool', '-L', exe])
             r.check('设置页未链接 Preferences 框架',
                     'Preferences.framework' not in out,

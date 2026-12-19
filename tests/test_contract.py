@@ -167,6 +167,21 @@ for n, want in (('FengNiaoIcon.png', 29), ('FengNiaoIcon@2x.png', 58),
             ok = (w, h) == (want, want)
     ck('图标 %s 尺寸 %d' % (n, want), ok)
 
+# ---------- 0.1.1 回归项 ----------
+mk = read('Makefile')
+ck('Makefile 主 dylib 只出 arm64', re.search(r'^ARCHS = arm64$', mk, re.M) is not None)
+ck('Makefile 设置页双切片 arm64+arm64e',
+   re.search(r'^FengNiaoPrefs_ARCHS = arm64 arm64e$', mk, re.M) is not None)
+ck('Makefile 不再按 scheme 切 arm64e 主 dylib', 'ARCHS = arm64e' not in mk)
+ck('轮询定时器有静态强引用',
+   'static dispatch_source_t g_poll_timer' in tweak and 'g_poll_timer = timer;' in tweak)
+net_code = '\n'.join(l for l in net.splitlines() if not l.strip().startswith('//'))
+ck('B 层热路径不读 CFPreferences',
+   'FNSReadConfig' not in net_code and 'FNSCurrentMask()' in net_code)
+ck('B 层掩码来自原子快照', '__atomic_load_n(&g_mask' in tweak)
+ck('拦截计数变化刷新报告', 'blocked != g_last_blocked' in tweak)
+ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.1"' in shared)
+
 print('\n%d checks, %d failed' % (checks, len(fails)))
 if fails:
     print('FAILED: ' + ', '.join(fails))

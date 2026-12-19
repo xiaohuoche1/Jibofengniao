@@ -6,7 +6,7 @@
 #import <Foundation/Foundation.h>
 #include <stdint.h>
 
-#define FNS_VERSION  @"0.1.0"
+#define FNS_VERSION  @"0.1.1"
 #define FNS_DOMAIN   "local.jibo.fengniao.overspeed"
 #define FNS_STATUS   "local.jibo.fengniao.overspeed.status"
 #define FNS_CHANGED  "local.jibo.fengniao.overspeed/changed"
@@ -34,5 +34,8 @@ void      FNSNotifyChange(void);
 NSString *FNSKeyForBit(uint32_t bit);
 uint32_t  FNSBitForKey(NSString *key);
 NSArray  *FNSAllBits(void);
+
+// 已生效的功能位快照（tweak 侧实现，无锁读）。B 层热路径只许用它。
+uint32_t  FNSCurrentMask(void);
 
 #endif

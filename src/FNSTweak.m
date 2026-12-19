@@ -55,11 +55,17 @@ uint32_t FNSNetBlockedCount(void);
 static uint32_t g_mask = 0;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// 给 B 层（网络层）用的无锁快照：-async 是热路径，绝不能在那里读 CFPreferences
+uint32_t FNSCurrentMask(void);
+uint32_t FNSCurrentMask(void) {
+    return __atomic_load_n(&g_mask, __ATOMIC_RELAXED);
+}
+
 static void fns_refresh(void) {
     FNSConfig c = FNSReadConfig();
     uint32_t m = c.enabled ? c.mask : 0;
     pthread_mutex_lock(&g_lock);
-    g_mask = m;
+    __atomic_store_n(&g_mask, m, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -194,7 +200,9 @@ static void fns_install(void) {
     }
 }
 
-static uint32_t fns_apply(uint32_t mask) {
+static void fns_apply_now(void);
+static void fns_apply_now(void) {
+    uint32_t mask = FNSCurrentMask();
     uint32_t changed = 0;
     pthread_mutex_lock(&g_lock);
     for (size_t i = 0; i < FNS_RULE_COUNT; ++i) {
@@ -207,17 +215,20 @@ static uint32_t fns_apply(uint32_t mask) {
         changed++;
     }
     pthread_mutex_unlock(&g_lock);
-    return changed;
+    if (changed) {
+        syslog(LOG_NOTICE, "[FengNiao Overspeed] mask=0x%x switched=%u", mask, changed);
+    }
 }
 
 // ---------------------------------------------------------------- 状态上报
 static void fns_report(void) {
     CFStringRef d = CFStringCreateWithCString(NULL, FNS_STATUS, kCFStringEncodingUTF8);
+    uint32_t mask = FNSCurrentMask();
     NSDictionary *rep = @{ @"installed": @(g_ok),
                            @"total": @(FNS_RULE_COUNT),
                            @"missing": @(g_missing),
                            @"mismatch": @(g_mismatch),
-                           @"mask": @(g_mask),
+                           @"mask": @(mask),
                            @"netBlocked": @(FNSNetBlockedCount()),
                            @"version": FNS_VERSION,
                            @"pid": @(getpid()) };
@@ -227,26 +238,37 @@ static void fns_report(void) {
 }
 
 // ---------------------------------------------------------------- 生命周期
+static uint32_t g_last_blocked = 0;
+
+// Darwin 通知即时刷新；15 秒轮询兜底（通知丢失、prefs 写延迟都能被追上）
 static void fns_on_change(void) {
     fns_refresh();
-    uint32_t n = fns_apply(g_mask);
-    if (n) {
-        syslog(LOG_NOTICE, "[FengNiao Overspeed] mask=0x%x switched=%u", g_mask, n);
+    fns_apply_now();
+    // 拦截计数变化也要落盘，否则设置页里「已拦截上报」永远停在装机时的 0
+    uint32_t blocked = FNSNetBlockedCount();
+    if (blocked != g_last_blocked) {
+        g_last_blocked = blocked;
         fns_report();
     }
 }
+
+// 定时器必须是强引用：局部 dispatch_source_t 出了作用域就被释放，
+// 定时器随之取消，兜底轮询会静默失效（只留 Darwin 通知那一条路）。
+static dispatch_source_t g_poll_timer = NULL;
 
 __attribute__((constructor))
 static void fns_ctor(void) {
     @autoreleasepool {
         fns_refresh();
         fns_install();
-        fns_apply(g_mask);
+        fns_apply_now();
         FNSNetInstall();
+        g_last_blocked = FNSNetBlockedCount();
         fns_report();
         syslog(LOG_NOTICE,
                "[FengNiao Overspeed %s] hooks=%u/%zu missing=%u mismatch=%u mask=0x%x",
-               FNS_VERSION.UTF8String, g_ok, FNS_RULE_COUNT, g_missing, g_mismatch, g_mask);
+               FNS_VERSION.UTF8String, g_ok, FNS_RULE_COUNT, g_missing, g_mismatch,
+               FNSCurrentMask());
 
         static CFStringRef note;
         static dispatch_once_t onceN;
@@ -263,6 +285,7 @@ static void fns_ctor(void) {
         dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
                                   15 * NSEC_PER_SEC, 3 * NSEC_PER_SEC);
         dispatch_source_set_event_handler(timer, ^{ fns_on_change(); });
-        dispatch_resume(timer);
+        g_poll_timer = timer;             // 强引用，别删
+        dispatch_resume(g_poll_timer);
     }
 }

@@ -133,7 +133,7 @@ static void fns_diagnose(id self, SEL _cmd) {
 
 static void fns_about(id self, SEL _cmd) {
     (void)_cmd;
-    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.0",
+    fns_show(self, @"蜂鸟超速屏蔽 · 0.1.1",
              @"超速判定用的是 GPS 速度，不是陀螺仪，所以关传感器对它无效。\n\n本插件分三层：\n"
              @"A 定位层：把 CLLocation.speed 与其平均速度计算钉成 0\n"
              @"C 判定层：超速信号、累积点、提示弹窗全部断开\n"

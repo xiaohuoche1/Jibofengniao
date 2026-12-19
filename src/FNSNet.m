@@ -29,9 +29,10 @@ uint32_t FNSNetBlockedCount(void);
 uint32_t FNSNetBlockedCount(void) { return g_blocked; }
 
 static BOOL fns_net_on(void) {
-    // 直接读配置：这个开关很低频（不是每次调用都变），不必缓存
-    FNSConfig c = FNSReadConfig();
-    return c.enabled && (c.mask & FNS_BLOCK_UPLOAD) != 0;
+    // 热路径：只读一次原子快照（tweak 的构造器/通知/15 秒轮询维护它）。
+    // 早期版本在这里每次请求都走 FNSReadConfig（CFPreferencesAppSynchronize + 6 次键读取），
+    // 蜂鸟请求量大时是白给的卡顿来源。
+    return (FNSCurrentMask() & FNS_BLOCK_UPLOAD) != 0;
 }
 
 // 判断某个 apiName 是否属于超速上报

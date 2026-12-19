@@ -1,4 +1,4 @@
-# 蜂鸟超速屏蔽 · 0.1.0
+# 蜂鸟超速屏蔽 · 0.1.1
 
 屏蔽蜂鸟众包（`me.ele.ios.LPDCrowdsourceAppStore`，饿了么骑手端）的 GPS 超速判定与上报。
 目标 iOS 15.0–17.3.1 全系列机型，rootless / roothide 双引擎。
@@ -55,10 +55,22 @@ CVUserSpace -calculateOverSpeedSignal:  ← 阈值比较
 
 同一包标识，两个环境不能同时安装。
 
-| 包 | 架构 | payload |
-|---|---|---|
-| rootless 无根 | iphoneos-arm64 / arm64 | `/var/jb/Library/...` |
-| roothide 隐根 | iphoneos-arm64e / arm64e | 相对越狱根 `Library/...` |
+| 包 | 主 dylib | 设置页二进制 | payload |
+|---|---|---|---|
+| rootless 无根 | arm64 | arm64 + arm64e | `/var/jb/Library/...` |
+| roothide 隐根 | arm64 | arm64 + arm64e | 相对越狱根 `Library/...` |
+
+**为什么主 dylib 不出 arm64e**：ellekit / TweakInject 接受 arm64（arm64e 设备向后兼容加载）；
+而 Linux clang11 旧 ABI 编出的 arm64e 切片会在加载期 `readClass` 自有类时 SIGBUS。
+**为什么设置页必须双切片**：Preferences 进程 `dlopen` 只接受 arm64e，arm64 单切片报
+`have 'arm64', need 'arm64e'`；A11 及更早机型又只有 arm64。原生 arm64e 需 macOS Xcode 工具链（CI 已固定）。
+
+## 0.1.1 改了什么
+
+- 修正 roothide 包架构：主 dylib 回到 arm64，设置页改 arm64+arm64e 双切片（0.1.0 是全 arm64e，两个进程都不对）。
+- 修 `dispatch_source` 定时器没有强引用、出作用域即被释放导致 15 秒兜底轮询静默失效。
+- B 层热路径不再每次请求都 `CFPreferencesAppSynchronize`，改成读一次原子快照。
+- 拦截计数变化会刷新「最近加载报告」，不再停在装机时的 0。
 
 ## 构建
 

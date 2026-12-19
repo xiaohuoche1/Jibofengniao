@@ -10,7 +10,7 @@
 			<key>footerText</key>
 			<string>超速判定用的是 GPS 速度，与陀螺仪无关。本插件从定位、判定、上报三处下手。目标 iOS 15.0–17.3.1。</string>
 			<key>label</key>
-			<string>蜂鸟超速屏蔽 · 0.1.0</string>
+			<string>蜂鸟超速屏蔽 · 0.1.1</string>
 		</dict>
 		<dict>
 			<key>cell</key>

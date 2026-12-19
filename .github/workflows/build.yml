@@ -59,7 +59,7 @@ jobs:
           RC=${PIPESTATUS[0]}; echo "build_rc=$RC" >> "$GITHUB_ENV"
           test $RC -eq 0 || exit 1
           DEB=$(pwd)/$(ls packages/*.deb)
-          cp "$DEB" dist/Jibofengniao-0.1.6-test-rootless.deb
+          cp "$DEB" dist/Jibofengniao-0.1.7-test-rootless.deb
           echo "deb=$DEB"
           mkdir -p /tmp/insp && rm -rf /tmp/insp/*
           (cd /tmp/insp && ar x "$DEB" && mkdir -p d && tar -xf data.tar.* -C d) || true
@@ -80,7 +80,7 @@ jobs:
           RC=${PIPESTATUS[0]}; echo "build_rc_rh=$RC" >> "$GITHUB_ENV"
           test $RC -eq 0 || exit 1
           DEB=$(pwd)/$(ls packages/*.deb)
-          cp "$DEB" dist/Jibofengniao-0.1.6-test-roothide.deb
+          cp "$DEB" dist/Jibofengniao-0.1.7-test-roothide.deb
           echo "deb=$DEB"
           mkdir -p /tmp/insp2 && rm -rf /tmp/insp2/*
           (cd /tmp/insp2 && ar x "$DEB" && mkdir -p d && tar -xf data.tar.* -C d) || true
@@ -96,7 +96,7 @@ jobs:
         if: success()
         run: |
           set -euo pipefail
-          git archive --format=zip HEAD > dist/Jibofengniao-0.1.6-source.zip
+          git archive --format=zip HEAD > dist/Jibofengniao-0.1.7-source.zip
           cp README.md dist/
           git rev-parse HEAD > dist/SOURCE_COMMIT
           printf '%s\n' \

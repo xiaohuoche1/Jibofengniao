@@ -191,7 +191,7 @@ ck('B 层热路径不读 CFPreferences',
    'FNSReadConfig' not in net_code and 'FNSCurrentMask()' in net_code)
 ck('B 层掩码来自原子快照', '__atomic_load_n(&g_mask' in tweak)
 ck('每轮通知/轮询都刷新报告', 'fns_apply_now();\n    fns_report();' in tweak)
-ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.6"' in shared)
+ck('tweak 与设置页共用版本串', '#define FNS_VERSION  @"0.1.7"' in shared)
 ck('报告三通道齐全',
    'CFPreferencesSetAppValue' in tweak
    and 'local.jibo.fengniao.overspeed.report-%@.plist' in tweak

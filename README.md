@@ -132,8 +132,16 @@ CI 全绿只代表能编译、结构和签名自洽，**不代表设备上真的
 
 **0.1.6 修复**：`_filterByConditionsSpeedPoints:...` 原来返回 `[NSArray array]`（不可变），
 调用方拿到后直接 `-addObject:` → `-[__NSArrayI addObject:]: unrecognized selector` → abort。
-改为返回 `[NSMutableArray array]`。同时装一层 `-doesNotRecognizeSelector:` 守卫：
-再遇到未知选择器只往 `fns-boot.txt` 记一行 `unrecognized [类 选择器]`，不再把 App 打崩。
+0.1.6 先改成返回 `[NSMutableArray array]`；但 22:41 又崩在同一偏移（0x3c16e98），
+说明调用方要的可能不是“任意可变数组”，而是**它自己那个容器类**。
+
+**0.1.7 改成“原样返回”**：`fns_empty_filter` 先回调原实现拿到它本来要返回的对象，
+若是可变数组就地 `removeAllObjects` 后把**同一个对象**返回——运行时类与真机正常路径完全一致。
+
+同时加**命中打点**：每条替换实现头 3 次被调用时往 `fns-boot.txt` 写 `hit:filter` / `hit:signal` /
+`hit:noop` / `hit:avg` / `hit:show`。崩前最后一条 hit 就是肇事 hook；若一条 hit 都没有，
+说明崩溃与我们的 hook 无关（怀疑其他注入插件）。构造器第一行也带上版本号 `ctor:enter v0.1.7`，
+以后看 boot 文件就知道装的是哪版。
 
 ## 安装后怎么验证
 

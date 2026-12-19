@@ -74,6 +74,18 @@ static void fns_refresh(void) {
 }
 
 // ---------------------------------------------------------------- 替换实现
+// 原实现槽位（提前声明：fns_empty_filter 要回调原实现拿“同款”容器）
+static IMP g_o_speed, g_o_speedAcc, g_o_avgVehicle, g_o_avgUtils;
+static IMP g_o_signal, g_o_addPoint, g_o_filter, g_o_shouldShow, g_o_trigger;
+
+// 命中打点：每个替换实现头几次被调用时写一行，
+// 真机崩溃时看谁在崩前最后被调用，直接锁定是哪条 hook 引起的。
+// 限 3 次，避免热路径（CLLocation.speed）刷爆文件。
+#define FNS_HIT(name) do { \
+    static int _c = 0; \
+    if (_c < 3) { _c++; fns_boot_mark(@"hit:" name); } \
+} while (0)
+
 // A 层：速度恒 0
 static double fns_zero_d(id self, SEL _cmd) {
     (void)self; (void)_cmd;
@@ -83,18 +95,21 @@ static double fns_zero_d(id self, SEL _cmd) {
 // A 层：平均速度恒 0（类方法，参数是数组）
 static double fns_zero_avg(id self, SEL _cmd, id collections) {
     (void)self; (void)_cmd; (void)collections;
+    FNS_HIT("avg");
     return 0.0;
 }
 
 // C 层：超速信号 = nil
 static id fns_nil_signal(id self, SEL _cmd, id arg) {
     (void)self; (void)_cmd; (void)arg;
+    FNS_HIT("signal");
     return nil;
 }
 
 // C 层：不累积超速点
 static void fns_noop_id(id self, SEL _cmd, id arg) {
     (void)self; (void)_cmd; (void)arg;
+    FNS_HIT("noop");
 }
 
 // C 层：条件筛选返回空数组
@@ -102,7 +117,20 @@ static void fns_noop_id(id self, SEL _cmd, id arg) {
 // 返回不可变 NSArray 会抛 unrecognized selector（-[__NSArrayI addObject:]）
 // → 未捕获异常 → abort，表现就是冷启动 4 秒后闪退。
 static id fns_empty_filter(id self, SEL _cmd, id points, id model, double base) {
-    (void)self; (void)_cmd; (void)points; (void)model; (void)base;
+    FNS_HIT("filter");
+    // 先让原实现跑一遍，若它给的是可变数组，就地清空后**原对象**返回：
+    // 调用方拿到的类与真正运行时完全一致，追加/删除都不会 unrecognized。
+    @try {
+        if (g_o_filter) {
+            id r = ((id (*)(id, SEL, id, id, double))g_o_filter)(self, _cmd, points, model, base);
+            if ([r isKindOfClass:[NSMutableArray class]]) {
+                [(NSMutableArray *)r removeAllObjects];
+                return r;
+            }
+        }
+    } @catch (NSException *e) {
+        (void)e;
+    }
     return [NSMutableArray array];
 }
 
@@ -122,6 +150,7 @@ static void fns_dnr(id self, SEL _cmd, SEL aSelector) {
 // C 层：恒定不弹提示
 static BOOL fns_no_show(id self, SEL _cmd, double speed) {
     (void)self; (void)_cmd; (void)speed;
+    FNS_HIT("show");
     return NO;
 }
 
@@ -135,9 +164,6 @@ typedef struct {
     IMP         repl;
     IMP        *origSlot;
 } Rule;
-
-static IMP g_o_speed, g_o_speedAcc, g_o_avgVehicle, g_o_avgUtils;
-static IMP g_o_signal, g_o_addPoint, g_o_filter, g_o_shouldShow, g_o_trigger;
 
 static Rule g_rules[] = {
     // ---- A 层：速度/时间源头 ----
@@ -394,7 +420,7 @@ __attribute__((constructor))
 static void fns_ctor(void) {
     @autoreleasepool {
         @try {
-            fns_boot_mark(@"ctor:enter");
+            fns_boot_mark([NSString stringWithFormat:@"ctor:enter v%@", FNS_VERSION]);
             fns_refresh();
             fns_boot_mark(@"ctor:config");
 
